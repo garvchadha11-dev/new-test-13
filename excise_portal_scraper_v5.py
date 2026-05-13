@@ -274,6 +274,52 @@ def js_verify_search(search_term):
     }}
     """
 
+# v13: select "All" in the Status combobox. Leaving the combo at its default
+# value (empty/placeholder) is NOT the same as showing every status — the
+# portal applies a hidden Awaiting-Approval-ish bias carried over from the
+# dashboard tile that opened the panel, so rows in other statuses are
+# silently excluded. Explicit "All" is what truly widens the result set.
+JS_SET_STATUS_ALL = """
+() => {
+    var tableId = String(window.__PAD_TABLE_ID || '');
+    var viewPrefix = '';
+    if (tableId) { var d = tableId.indexOf('--'); if (d > -1) viewPrefix = tableId.substring(0, d + 2); }
+    var arrows = document.querySelectorAll('span[id$="_combobox-arrow"]');
+    var arrow = null;
+    for (var i = 0; i < arrows.length; i++) {
+        var id = arrows[i].id;
+        if (viewPrefix && id.indexOf(viewPrefix) === -1) continue;
+        if ((id.indexOf('Status_combobox') > -1 || id.indexOf('DecStatus_combobox') > -1 || id.indexOf('myDecStatus_combobox') > -1 || id.indexOf('myDeclStatus_combobox') > -1) && arrows[i].getBoundingClientRect().width > 0) {
+            arrow = arrows[i]; break;
+        }
+    }
+    if (!arrow) {
+        for (var i = 0; i < arrows.length; i++) {
+            var id = arrows[i].id;
+            if (viewPrefix && id.indexOf(viewPrefix) === -1) continue;
+            if (arrows[i].getBoundingClientRect().width > 0) { arrow = arrows[i]; break; }
+        }
+    }
+    if (!arrow) return 'ARROW_NOT_FOUND';
+    var comboId = arrow.id.replace('-arrow', '');
+    var combo = sap.ui.getCore().byId(comboId);
+    if (!combo) return 'COMBO_NOT_FOUND';
+    var items = combo.getItems();
+    var allItem = null;
+    for (var j = 0; j < items.length; j++) {
+        var txt = items[j] && items[j].getText && items[j].getText().trim();
+        if (txt && txt.toLowerCase() === 'all') { allItem = items[j]; break; }
+    }
+    if (!allItem) return 'NO_ALL';
+    combo.setSelectedKey(allItem.getKey());
+    combo.setSelectedItem(allItem);
+    combo.setValue(allItem.getText().trim());
+    combo.fireSelectionChange({selectedItem: allItem});
+    combo.fireChange({value: allItem.getText().trim()});
+    return 'ALL_SET';
+}
+"""
+
 JS_SET_STATUS_APPROVED = """
 () => {
     var tableId = String(window.__PAD_TABLE_ID || '');
@@ -1993,13 +2039,13 @@ class ExciseScraperApp:
     # ── ApplyFilters ──────────────────────────────────────────────────────────
 
     def _apply_filters(self, page, search_term):
-        # v13: status filter removed entirely. The Approved/Warehouse-Keeper
-        # dance was the most brittle part of v12 — string-matched dropdown
-        # values that vary per panel ("Approved" vs "Approved by Destination
-        # Warehouse Keeper" etc.). When it misfired, the no-data short-circuit
-        # silently dropped the whole panel. v13 narrows by month/year search
-        # only and lets Status flow through into the index + combined Excel,
-        # so the user filters in the report instead of fighting the portal.
+        # v13: status combobox is set to "All" (NOT cleared / NOT left at
+        # default). Leaving it default looks neutral but the portal applies a
+        # hidden Awaiting-Approval bias carried from the dashboard tile, so
+        # other statuses are silently excluded. The v11/v12 "Approved" +
+        # warehouse-keeper dance is gone — "All" already covers every label
+        # ("Approved", "Approved by Destination Warehouse Keeper", etc.).
+        # Status flows into the index + combined Excel for downstream filtering.
         search_term = search_term.lower()
         self._sleep(3)
 
@@ -2010,6 +2056,14 @@ class ExciseScraperApp:
             self.root.after(0, lambda: self._log(
                 "Month search did not verify — skipping (would download wrong months)", "warning"))
             return False
+
+        # Status -> "All". Required: empty/default is silently biased.
+        status_result = page.evaluate(JS_SET_STATUS_ALL)
+        self.root.after(0, lambda r=status_result: self._log(f"Status -> All: {r}", "info"))
+        if status_result not in ("ALL_SET",):
+            self.root.after(0, lambda r=status_result: self._log(
+                f"Could not select 'All' in status combo ({r}) — proceeding, but rows may be filtered", "warning"))
+        self._sleep(1)
 
         # Page size -> 1000
         for attempt in range(4):
